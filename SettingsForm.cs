@@ -12,6 +12,8 @@ namespace ScreenOffTool
     // 设置窗口：所有选项都在这里改，不用手编 JSON
     internal sealed class SettingsForm : Form
     {
+        private static readonly int[] ShutdownMinutes = new int[] { 0, 10, 30, 60, 120, 240 };
+
         private readonly AppConfig _cfg;
 
         private readonly TextBox _hotkeyBox;
@@ -19,6 +21,7 @@ namespace ScreenOffTool
         private readonly RadioButton _noLockRadio;
         private readonly ComboBox _delayBox;
         private readonly CheckBox _startupBox;
+        private readonly ComboBox _shutdownBox;
         private readonly CheckBox _ddcBox;
 
         public SettingsForm(AppConfig cfg)
@@ -30,7 +33,7 @@ namespace ScreenOffTool
             StartPosition = FormStartPosition.CenterScreen;
             MaximizeBox = false;
             MinimizeBox = false;
-            ClientSize = new Size(460, 470);
+            ClientSize = new Size(460, 508);
             Font = new Font("Microsoft YaHei UI", 9f);
 
             int y = 18;
@@ -85,6 +88,23 @@ namespace ScreenOffTool
             _startupBox.Checked = StartupHelper.IsEnabled();
             Controls.Add(_startupBox);
             y += 34;
+
+            // ── 熄屏后自动关机 ──
+            AddLabel("熄屏后自动关机", 20, y);
+            _shutdownBox = new ComboBox();
+            _shutdownBox.DropDownStyle = ComboBoxStyle.DropDownList;
+            _shutdownBox.SetBounds(20, y + 22, 150, 26);
+            _shutdownBox.Items.AddRange(new object[] { "关闭", "10 分钟", "30 分钟", "1 小时", "2 小时", "4 小时" });
+            int si = Array.IndexOf(ShutdownMinutes, cfg.ShutdownAfterMinutes);
+            _shutdownBox.SelectedIndex = si < 0 ? 0 : si;
+            Controls.Add(_shutdownBox);
+
+            Label shutdownHint = new Label();
+            shutdownHint.Text = "熄屏后开始倒计时，到点自动关机；期间屏幕一亮就取消。";
+            shutdownHint.ForeColor = Color.Gray;
+            shutdownHint.SetBounds(186, y + 26, 260, 20);
+            Controls.Add(shutdownHint);
+            y += 60;
 
             // ── 高级 ──
             AddLabel("高级选项", 20, y);
@@ -181,6 +201,7 @@ namespace ScreenOffTool
             _cfg.DelayMs = delays[Math.Max(0, _delayBox.SelectedIndex)];
 
             _cfg.DdcFallback = _ddcBox.Checked;
+            _cfg.ShutdownAfterMinutes = ShutdownMinutes[Math.Max(0, _shutdownBox.SelectedIndex)];
             _cfg.Save();
 
             try { StartupHelper.Set(_startupBox.Checked); }

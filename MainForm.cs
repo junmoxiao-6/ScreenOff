@@ -284,9 +284,11 @@ namespace ScreenOffTool
         private readonly PillRow _delay;
         private readonly PillRow _startup;
         private readonly PillRow _ddc;
+        private readonly PillRow _shutdown;
         private readonly Label _hotkeyChip;
 
         private static readonly int[] Delays = new int[] { 0, 5000, 10000, 30000, 60000 };
+        private static readonly int[] ShutdownMinutes = new int[] { 0, 10, 30, 60, 120, 240 };
 
         public Func<string> HotkeyProvider;
 
@@ -300,7 +302,7 @@ namespace ScreenOffTool
             Icon = Icons.CreateWindowIcon();
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(400, 596);
+            ClientSize = new Size(400, 620);
             BackColor = Color.FromArgb(11, 16, 32);
             ShowInTaskbar = true;
             DoubleBuffered = true;
@@ -350,7 +352,7 @@ namespace ScreenOffTool
             int y = 356;
             _mode = new PillRow("熄屏方式", new string[] { "锁屏并熄屏", "只熄屏" },
                                 cfg.LockBeforeOff ? 0 : 1);
-            _mode.SetBounds(20, y, ClientSize.Width - 40, 36);
+            _mode.SetBounds(20, y, ClientSize.Width - 40, 34);
             _mode.IndexChanged += delegate
             {
                 _cfg.LockBeforeOff = _mode.Index == 0;
@@ -358,12 +360,12 @@ namespace ScreenOffTool
                 if (_changed != null) _changed();
             };
             Controls.Add(_mode);
-            y += 44;
+            y += 40;
 
             int di = Array.IndexOf(Delays, cfg.DelayMs);
             _delay = new PillRow("延时", new string[] { "立即", "5 秒", "10 秒", "30 秒", "60 秒" },
                                  di < 0 ? 0 : di);
-            _delay.SetBounds(20, y, ClientSize.Width - 40, 36);
+            _delay.SetBounds(20, y, ClientSize.Width - 40, 34);
             _delay.IndexChanged += delegate
             {
                 _cfg.DelayMs = Delays[_delay.Index];
@@ -371,11 +373,11 @@ namespace ScreenOffTool
                 if (_changed != null) _changed();
             };
             Controls.Add(_delay);
-            y += 44;
+            y += 40;
 
             _startup = new PillRow("开机自动启动", new string[] { "关", "开" },
                                    StartupHelper.IsEnabled() ? 1 : 0);
-            _startup.SetBounds(20, y, ClientSize.Width - 40, 36);
+            _startup.SetBounds(20, y, ClientSize.Width - 40, 34);
             _startup.IndexChanged += delegate
             {
                 try
@@ -389,11 +391,11 @@ namespace ScreenOffTool
                 }
             };
             Controls.Add(_startup);
-            y += 44;
+            y += 40;
 
             _ddc = new PillRow("显示器硬断电 (DDC/CI)", new string[] { "关", "开" },
                                cfg.DdcFallback ? 1 : 0);
-            _ddc.SetBounds(20, y, ClientSize.Width - 40 - 66, 36);
+            _ddc.SetBounds(20, y, ClientSize.Width - 40 - 66, 34);
             _ddc.IndexChanged += delegate
             {
                 _cfg.DdcFallback = _ddc.Index == 1;
@@ -411,9 +413,27 @@ namespace ScreenOffTool
             probe.BackColor = Color.FromArgb(21, 28, 47);
             probe.Font = new Font("Microsoft YaHei UI", 8.5f);
             probe.Cursor = Cursors.Hand;
-            probe.SetBounds(ClientSize.Width - 20 - 58, y + 4, 58, 28);
+            probe.SetBounds(ClientSize.Width - 20 - 58, y + 3, 58, 28);
             probe.Click += delegate { CheckDdc(); };
             Controls.Add(probe);
+            y += 40;
+
+            int si = Array.IndexOf(ShutdownMinutes, cfg.ShutdownAfterMinutes);
+            _shutdown = new PillRow("熄屏后自动关机",
+                                    new string[] { "关", "10 分钟", "30 分钟", "1 小时", "2 小时", "4 小时" },
+                                    si < 0 ? 0 : si);
+            _shutdown.SetBounds(20, y, ClientSize.Width - 40, 34);
+            _shutdown.IndexChanged += delegate
+            {
+                _cfg.ShutdownAfterMinutes = ShutdownMinutes[_shutdown.Index];
+                _cfg.Save();
+
+                // 改成「关」时，把已经排好的关机计划撤掉
+                if (_cfg.ShutdownAfterMinutes <= 0) ShutdownScheduler.Cancel("设置改为关闭");
+
+                if (_changed != null) _changed();
+            };
+            Controls.Add(_shutdown);
 
             // 底部
             LinkLabel more = new LinkLabel();
@@ -421,7 +441,7 @@ namespace ScreenOffTool
             more.LinkColor = Color.FromArgb(120, 175, 255);
             more.ActiveLinkColor = Color.White;
             more.LinkBehavior = LinkBehavior.HoverUnderline;
-            more.SetBounds(20, 552, 80, 22);
+            more.SetBounds(20, 578, 80, 22);
             more.Click += delegate { OpenSettings(); };
             Controls.Add(more);
 
@@ -430,7 +450,7 @@ namespace ScreenOffTool
             folder.LinkColor = Color.FromArgb(120, 140, 175);
             folder.ActiveLinkColor = Color.White;
             folder.LinkBehavior = LinkBehavior.HoverUnderline;
-            folder.SetBounds(ClientSize.Width - 120, 552, 100, 22);
+            folder.SetBounds(ClientSize.Width - 120, 578, 100, 22);
             folder.TextAlign = ContentAlignment.MiddleRight;
             folder.Click += delegate
             {
@@ -483,7 +503,7 @@ namespace ScreenOffTool
             using (Pen p = new Pen(Color.FromArgb(34, 44, 66), 1f))
             {
                 g.DrawLine(p, 20, 340, Width - 20, 340);
-                g.DrawLine(p, 20, 534, Width - 20, 534);
+                g.DrawLine(p, 20, 560, Width - 20, 560);
             }
         }
 
@@ -511,6 +531,8 @@ namespace ScreenOffTool
             _delay.Index = di < 0 ? 0 : di;
             _startup.Index = StartupHelper.IsEnabled() ? 1 : 0;
             _ddc.Index = _cfg.DdcFallback ? 1 : 0;
+            int si = Array.IndexOf(ShutdownMinutes, _cfg.ShutdownAfterMinutes);
+            _shutdown.Index = si < 0 ? 0 : si;
             RefreshHotkey();
         }
 
@@ -533,6 +555,7 @@ namespace ScreenOffTool
                     _cfg.LockBeforeOff = re.LockBeforeOff;
                     _cfg.DelayMs = re.DelayMs;
                     _cfg.DdcFallback = re.DdcFallback;
+                    _cfg.ShutdownAfterMinutes = re.ShutdownAfterMinutes;
                     if (_changed != null) _changed();
                     RefreshSettings();
                 }

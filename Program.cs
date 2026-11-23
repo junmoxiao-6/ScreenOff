@@ -111,6 +111,8 @@ namespace ScreenOffTool
         public bool LockBeforeOff { get; set; } = true;
         public bool DdcFallback { get; set; } = false;
         public bool ShowFirstRunTip { get; set; } = true;
+        // 熄屏后多少分钟自动关机，0 = 不关机
+        public int ShutdownAfterMinutes { get; set; } = 0;
 
         private static readonly JsonSerializerOptions JsonOpts = new JsonSerializerOptions
         {
@@ -254,6 +256,53 @@ namespace ScreenOffTool
         [DllImport("dxva2.dll", SetLastError = true)]
         public static extern bool DestroyPhysicalMonitors(uint dwPhysicalMonitorArraySize,
             [Out] PHYSICAL_MONITOR[] pPhysicalMonitorArray);
+
+        // ── 关机相关 ──
+        public const uint TOKEN_ADJUST_PRIVILEGES = 0x0020;
+        public const uint TOKEN_QUERY = 0x0008;
+        public const uint SE_PRIVILEGE_ENABLED = 0x0002;
+
+        public const uint SHUTDOWN_FORCE_OTHERS = 0x00000001;
+        public const uint SHUTDOWN_FORCE_SELF = 0x00000002;
+        public const uint SHTDN_REASON_FLAG_PLANNED = 0x80000000;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct LUID
+        {
+            public uint LowPart;
+            public int HighPart;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct LUID_AND_ATTRIBUTES
+        {
+            public LUID Luid;
+            public uint Attributes;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct TOKEN_PRIVILEGES
+        {
+            public uint PrivilegeCount;
+            public LUID_AND_ATTRIBUTES Privilege;
+        }
+
+        [DllImport("kernel32.dll")]
+        public static extern IntPtr GetCurrentProcess();
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        public static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool LookupPrivilegeValue(string lpSystemName, string lpName, out LUID lpLuid);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        public static extern bool AdjustTokenPrivileges(IntPtr TokenHandle, bool DisableAllPrivileges,
+            ref TOKEN_PRIVILEGES NewState, uint BufferLength, IntPtr PreviousState, IntPtr ReturnLength);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool InitiateShutdownW(string lpMachineName, string lpMessage,
+            uint dwGracePeriod, uint dwShutdownFlags, uint dwReason);
     }
 
     // ──────────────────────── 熄屏核心逻辑 ────────────────────────
@@ -369,6 +418,7 @@ namespace ScreenOffTool
                 // 锁屏动画期间系统会点亮一次屏，等它落定再熄
                 Thread.Sleep(520);
                 TurnOff(cfg);
+                ShutdownScheduler.Schedule(cfg.ShutdownAfterMinutes);
 
                 // 锁屏之后不再干预。
                 // 原因：锁屏后键鼠输入发生在安全桌面，本进程看到的 GetLastInputInfo 不会更新，
@@ -383,6 +433,7 @@ namespace ScreenOffTool
 
             uint input = LastInputTick();
             TurnOff(cfg);
+            ShutdownScheduler.Schedule(cfg.ShutdownAfterMinutes);
 
             DateTime deadline = DateTime.UtcNow.AddMinutes(30);
             DateTime started = DateTime.UtcNow;
@@ -396,6 +447,7 @@ namespace ScreenOffTool
 
                 if (InputChanged(input))
                 {
+                    ShutdownScheduler.Cancel("检测到用户输入");
                     Log.Write("检测到用户输入，守护结束（期间重新熄屏 " + reforced + " 次）");
                     return;
                 }
@@ -1016,7 +1068,7 @@ namespace ScreenOffTool
         {
             string list = _activeHotkeys.Count > 0 ? string.Join(" / ", _activeHotkeys.ToArray()) : "（无）";
             MessageBox.Show(
-                "ScreenOff 1.6 · 一键息屏\n\n" +
+                "ScreenOff 1.7 · 一键息屏\n\n" +
                 "当前流程：" + (_cfg.LockBeforeOff ? "先锁屏 → 再熄屏" : "只熄屏（不锁屏）") + "\n" +
                 (_cfg.LockBeforeOff
                     ? "锁屏后切到安全桌面，后台程序的「保持显示器开启」压不住熄屏；\n回来时动一下鼠标键盘点亮屏幕，输入密码解锁。\n\n"
@@ -1033,6 +1085,7 @@ namespace ScreenOffTool
         private void ExitApp()
         {
             _exiting = true;
+            ShutdownScheduler.Cancel("程序退出");
             foreach (int id in _hotkeyIds) Native.UnregisterHotKey(_sink.Handle, id);
             _hotkeyIds.Clear();
             Log.Write("退出托盘");
@@ -1085,6 +1138,12 @@ namespace ScreenOffTool
         private static void Run(string[] args)
         {
             AppConfig cfg = AppConfig.Load();
+
+            if (args.Any(a => string.Equals(a, "--dryrun", StringComparison.OrdinalIgnoreCase)))
+            {
+                ShutdownScheduler.DryRun = true;
+                Log.Write("试运行模式：到点只记日志，不会真的关机");
+            }
 
             // --uicheck：自检主面板能否正常构建（不驻留、不熄屏）
             if (args.Any(a => string.Equals(a, "--uicheck", StringComparison.OrdinalIgnoreCase)))
@@ -1142,6 +1201,14 @@ namespace ScreenOffTool
                 {
                     Log.Write("创建快捷方式失败：" + ex.Message);
                 }
+                return;
+            }
+
+            // --off-now：立即熄屏一次（不弹面板、不驻留），方便做快捷方式或脚本调用
+            if (args.Any(a => string.Equals(a, "--off-now", StringComparison.OrdinalIgnoreCase)))
+            {
+                Log.Write("熄屏（--off-now）");
+                ScreenController.TurnOffAndGuard(cfg);
                 return;
             }
 
