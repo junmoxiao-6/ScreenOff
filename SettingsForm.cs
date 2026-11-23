@@ -13,6 +13,8 @@ namespace ScreenOffTool
     internal sealed class SettingsForm : Form
     {
         private static readonly int[] ShutdownMinutes = new int[] { 0, 10, 30, 60, 120, 240 };
+        private const int CustomIndex = 6;
+        private int _customMinutes;
 
         private readonly AppConfig _cfg;
 
@@ -94,9 +96,19 @@ namespace ScreenOffTool
             _shutdownBox = new ComboBox();
             _shutdownBox.DropDownStyle = ComboBoxStyle.DropDownList;
             _shutdownBox.SetBounds(20, y + 22, 150, 26);
-            _shutdownBox.Items.AddRange(new object[] { "关闭", "10 分钟", "30 分钟", "1 小时", "2 小时", "4 小时" });
+            _shutdownBox.Items.AddRange(new object[] { "关闭", "10 分钟", "30 分钟", "1 小时", "2 小时", "4 小时", "自定义…" });
             int si = Array.IndexOf(ShutdownMinutes, cfg.ShutdownAfterMinutes);
-            _shutdownBox.SelectedIndex = si < 0 ? 0 : si;
+            if (si < 0 && cfg.ShutdownAfterMinutes > 0)
+            {
+                _customMinutes = cfg.ShutdownAfterMinutes;
+                _shutdownBox.Items[CustomIndex] = "自定义（" + FormatMin(cfg.ShutdownAfterMinutes) + "）";
+                _shutdownBox.SelectedIndex = CustomIndex;
+            }
+            else
+            {
+                _shutdownBox.SelectedIndex = si < 0 ? 0 : si;
+            }
+            _shutdownBox.SelectedIndexChanged += OnShutdownIndexChanged;
             Controls.Add(_shutdownBox);
 
             Label shutdownHint = new Label();
@@ -166,6 +178,29 @@ namespace ScreenOffTool
             Controls.Add(l);
         }
 
+        private void OnShutdownIndexChanged(object sender, EventArgs e)
+        {
+            if (_shutdownBox.SelectedIndex != CustomIndex) return;
+
+            using (MinutesInputForm f = new MinutesInputForm(_customMinutes > 0 ? _customMinutes : 30))
+            {
+                if (f.ShowDialog(this) != DialogResult.OK)
+                {
+                    _shutdownBox.SelectedIndex = 0;   // 取消就退回「关闭」
+                    return;
+                }
+                _customMinutes = f.Value;
+                _shutdownBox.Items[CustomIndex] = "自定义（" + FormatMin(f.Value) + "）";
+            }
+        }
+
+        private static string FormatMin(int minutes)
+        {
+            if (minutes <= 0) return "关";
+            if (minutes % 60 == 0) return (minutes / 60) + " 小时";
+            return minutes + " 分钟";
+        }
+
         private void CheckDdc()
         {
             string detail;
@@ -201,7 +236,9 @@ namespace ScreenOffTool
             _cfg.DelayMs = delays[Math.Max(0, _delayBox.SelectedIndex)];
 
             _cfg.DdcFallback = _ddcBox.Checked;
-            _cfg.ShutdownAfterMinutes = ShutdownMinutes[Math.Max(0, _shutdownBox.SelectedIndex)];
+            _cfg.ShutdownAfterMinutes = _shutdownBox.SelectedIndex == CustomIndex
+                ? _customMinutes
+                : ShutdownMinutes[Math.Max(0, _shutdownBox.SelectedIndex)];
             _cfg.Save();
 
             try { StartupHelper.Set(_startupBox.Checked); }

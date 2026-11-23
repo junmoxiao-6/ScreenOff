@@ -154,8 +154,18 @@ namespace ScreenOffTool
         private readonly string[] _options;
         private int _index;
         private bool _hover;
+        private readonly Timer _clickDelay;
 
+        /// <summary>单击（延迟到确认不是双击之后）切换档位。</summary>
         public event EventHandler IndexChanged;
+
+        /// <summary>双击：让宿主弹出「自己填一个值」的输入框。</summary>
+        public event EventHandler CustomRequested;
+
+        /// <summary>非空时优先显示这段文字（用于显示预设之外的任意值）。</summary>
+        [System.ComponentModel.DesignerSerializationVisibility(
+            System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public string DisplayOverride { get; set; }
 
         [System.ComponentModel.DesignerSerializationVisibility(
             System.ComponentModel.DesignerSerializationVisibility.Hidden)]
@@ -166,6 +176,7 @@ namespace ScreenOffTool
             {
                 if (value < 0 || value >= _options.Length || value == _index) return;
                 _index = value;
+                DisplayOverride = null;
                 Invalidate();
             }
         }
@@ -180,6 +191,12 @@ namespace ScreenOffTool
             Font = new Font("Microsoft YaHei UI", 9.5f);
             Cursor = Cursors.Hand;
             Height = 36;
+
+            // 支持双击（自定义输入），并把单击推迟到能判定不是双击之后
+            SetStyle(ControlStyles.StandardClick | ControlStyles.StandardDoubleClick, true);
+            _clickDelay = new Timer();
+            _clickDelay.Interval = 260;
+            _clickDelay.Tick += delegate { _clickDelay.Stop(); Cycle(); };
         }
 
         protected override void OnMouseEnter(EventArgs e)
@@ -198,11 +215,39 @@ namespace ScreenOffTool
 
         protected override void OnClick(EventArgs e)
         {
+            _clickDelay.Stop();
+            _clickDelay.Start();
+            base.OnClick(e);
+        }
+
+        protected override void OnDoubleClick(EventArgs e)
+        {
+            _clickDelay.Stop();
+            EventHandler h = CustomRequested;
+            if (h != null) h(this, EventArgs.Empty);
+            base.OnDoubleClick(e);
+        }
+
+        // 右键也是一条入口，双击没生效时用户还有退路
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Right)
+            {
+                _clickDelay.Stop();
+                EventHandler h = CustomRequested;
+                if (h != null) h(this, EventArgs.Empty);
+                return;
+            }
+            base.OnMouseUp(e);
+        }
+
+        private void Cycle()
+        {
             _index = (_index + 1) % _options.Length;
+            DisplayOverride = null;
             Invalidate();
             EventHandler h = IndexChanged;
             if (h != null) h(this, EventArgs.Empty);
-            base.OnClick(e);
         }
 
         private static GraphicsPath Round(Rectangle r, int radius)
@@ -240,7 +285,7 @@ namespace ScreenOffTool
             TextRenderer.DrawText(g, _title, Font, new Point(14, ty),
                 Color.FromArgb(148, 160, 186), TextFormatFlags.NoPadding);
 
-            string val = _options[_index];
+            string val = DisplayOverride != null ? DisplayOverride : _options[_index];
             Size vs = TextRenderer.MeasureText(g, val, Font, new Size(int.MaxValue, int.MaxValue),
                 TextFormatFlags.NoPadding);
             TextRenderer.DrawText(g, val, Font, new Point(Width - 26 - vs.Width, ty),
@@ -278,6 +323,7 @@ namespace ScreenOffTool
         private readonly AppConfig _cfg;
         private readonly Action _turnOff;
         private readonly Action _changed;
+        private readonly Action _hotkeyChanged;
 
         private readonly MoonButton _moon;
         private readonly PillRow _mode;
@@ -292,11 +338,12 @@ namespace ScreenOffTool
 
         public Func<string> HotkeyProvider;
 
-        public MainForm(AppConfig cfg, Action turnOff, Action changed)
+        public MainForm(AppConfig cfg, Action turnOff, Action changed, Action hotkeyChanged)
         {
             _cfg = cfg;
             _turnOff = turnOff;
             _changed = changed;
+            _hotkeyChanged = hotkeyChanged;
 
             Text = "ScreenOff";
             Icon = Icons.CreateWindowIcon();
@@ -423,6 +470,7 @@ namespace ScreenOffTool
                                     new string[] { "关", "10 分钟", "30 分钟", "1 小时", "2 小时", "4 小时" },
                                     si < 0 ? 0 : si);
             _shutdown.SetBounds(20, y, ClientSize.Width - 40, 34);
+            _shutdown.CustomRequested += delegate { EditShutdownMinutes(); };
             _shutdown.IndexChanged += delegate
             {
                 _cfg.ShutdownAfterMinutes = ShutdownMinutes[_shutdown.Index];
@@ -533,6 +581,8 @@ namespace ScreenOffTool
             _ddc.Index = _cfg.DdcFallback ? 1 : 0;
             int si = Array.IndexOf(ShutdownMinutes, _cfg.ShutdownAfterMinutes);
             _shutdown.Index = si < 0 ? 0 : si;
+            _shutdown.DisplayOverride = (si < 0 && _cfg.ShutdownAfterMinutes > 0)
+                ? FormatMinutes(_cfg.ShutdownAfterMinutes) : null;
             RefreshHotkey();
         }
 
@@ -542,6 +592,28 @@ namespace ScreenOffTool
             Hide();
             Action act = _turnOff;
             if (act != null) System.Threading.Tasks.Task.Run(act);
+        }
+
+        private void EditShutdownMinutes()
+        {
+            int current = _cfg.ShutdownAfterMinutes > 0 ? _cfg.ShutdownAfterMinutes : 30;
+            using (MinutesInputForm f = new MinutesInputForm(current))
+            {
+                if (f.ShowDialog(this) != DialogResult.OK) return;
+
+                _cfg.ShutdownAfterMinutes = f.Value;
+                _cfg.Save();
+                RefreshSettings();
+                if (_changed != null) _changed();
+                Log.Write("熄屏后关机设为 " + f.Value + " 分钟");
+            }
+        }
+
+        private static string FormatMinutes(int minutes)
+        {
+            if (minutes <= 0) return "关";
+            if (minutes % 60 == 0) return (minutes / 60) + " 小时";
+            return minutes + " 分钟";
         }
 
         private void OpenSettings()
@@ -556,7 +628,7 @@ namespace ScreenOffTool
                     _cfg.DelayMs = re.DelayMs;
                     _cfg.DdcFallback = re.DdcFallback;
                     _cfg.ShutdownAfterMinutes = re.ShutdownAfterMinutes;
-                    if (_changed != null) _changed();
+                    if (_hotkeyChanged != null) _hotkeyChanged();
                     RefreshSettings();
                 }
             }

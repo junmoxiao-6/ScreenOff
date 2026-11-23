@@ -899,11 +899,9 @@ namespace ScreenOffTool
 
             if (_panel == null || _panel.IsDisposed)
             {
-                _panel = new MainForm(_cfg, RunNow, delegate
-                {
-                    ApplyHotkey();
-                    RefreshPanelHotkey();
-                });
+                _panel = new MainForm(_cfg, RunNow,
+                    delegate { RefreshPanelHotkey(); },
+                    delegate { ApplyHotkey(); });
                 _panel.HotkeyProvider = delegate { return PrimaryHotkey; };
             }
 
@@ -1150,7 +1148,7 @@ namespace ScreenOffTool
             {
                 try
                 {
-                    using (MainForm f = new MainForm(cfg, delegate { }, delegate { }))
+                    using (MainForm f = new MainForm(cfg, delegate { }, delegate { }, delegate { }))
                     {
                         f.Show();
                         Application.DoEvents();
