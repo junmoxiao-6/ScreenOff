@@ -147,7 +147,8 @@ namespace ScreenOffTool
         private static void Loop(int gen, AppConfig cfg)
         {
             bool locked = cfg.LockBeforeOff;
-            double grace = locked ? 2.5 : 1.5;
+            // 锁屏模式下键鼠输入不一定能被本进程看到，宽限给长一点，避免抢正在输密码的手
+            double grace = locked ? 3.0 : 1.5;
             uint baseline = ScreenController.LastInputTick();
 
             DateTime started = DateTime.Now;
