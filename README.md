@@ -6,6 +6,15 @@
 
 单文件绿色版，自带 .NET 运行时，拷贝到任意 64 位 Windows 10/11 即可运行。
 
+当前版本 **1.8.0**｜[更新日志](CHANGELOG.md)｜[下载](https://github.com/junmoxiao-6/ScreenOff/releases/latest)
+
+| 版本 | 日期 | 一句话 |
+|---|---|---|
+| [1.8.0](https://github.com/junmoxiao-6/ScreenOff/releases/tag/v1.8.0) | 2026-12-06 | 屏幕被程序点亮后自动压回，关机照常执行 |
+| [1.7.0](https://github.com/junmoxiao-6/ScreenOff/releases/tag/v1.7.0) | 2026-11-24 | 熄屏后自动关机，支持任意分钟数 |
+| [1.6.0](https://github.com/junmoxiao-6/ScreenOff/releases/tag/v1.6.0) | 2026-11-12 | 主面板、月牙按钮、高清图标、单实例 |
+| [1.5.0](https://github.com/junmoxiao-6/ScreenOff/releases/tag/v1.5.0) | 2026-11-10 | 首个公开版本：一键锁屏 + 熄屏 |
+
 ---
 
 ## 它解决什么问题
