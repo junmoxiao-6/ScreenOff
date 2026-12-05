@@ -5,3 +5,7 @@ dist-portable/
 *.user
 *.suo
 .vs/
+_test/
+*.log
+build.log
+publish.log

@@ -25,6 +25,7 @@ namespace ScreenOffTool
         private readonly CheckBox _startupBox;
         private readonly ComboBox _shutdownBox;
         private readonly CheckBox _ddcBox;
+        private readonly CheckBox _reoffBox;
 
         public SettingsForm(AppConfig cfg)
         {
@@ -35,7 +36,7 @@ namespace ScreenOffTool
             StartPosition = FormStartPosition.CenterScreen;
             MaximizeBox = false;
             MinimizeBox = false;
-            ClientSize = new Size(460, 508);
+            ClientSize = new Size(460, 580);
             Font = new Font("Microsoft YaHei UI", 9f);
 
             int y = 18;
@@ -112,11 +113,25 @@ namespace ScreenOffTool
             Controls.Add(_shutdownBox);
 
             Label shutdownHint = new Label();
-            shutdownHint.Text = "熄屏后开始倒计时，到点自动关机；期间屏幕一亮就取消。";
+            shutdownHint.Text = "熄屏后开始倒计时，到点自动关机；动键鼠或解锁才会取消。";
             shutdownHint.ForeColor = Color.Gray;
             shutdownHint.SetBounds(186, y + 26, 260, 20);
             Controls.Add(shutdownHint);
             y += 60;
+
+            // ── 被程序点亮后自动压回 ──
+            _reoffBox = new CheckBox();
+            _reoffBox.Text = "屏幕被后台程序点亮时，自动重新熄屏（关机照常执行）";
+            _reoffBox.SetBounds(24, y, 430, 22);
+            _reoffBox.Checked = cfg.ReOffAfterTaskWake;
+            Controls.Add(_reoffBox);
+
+            Label reoffHint = new Label();
+            reoffHint.Text = "下载、渲染、同步这类任务会顺手把屏幕点亮，开了这个会再压回去；动一下键鼠就交还给你。";
+            reoffHint.ForeColor = Color.Gray;
+            reoffHint.SetBounds(40, y + 24, 400, 34);
+            Controls.Add(reoffHint);
+            y += 66;
 
             // ── 高级 ──
             AddLabel("高级选项", 20, y);
@@ -236,6 +251,7 @@ namespace ScreenOffTool
             _cfg.DelayMs = delays[Math.Max(0, _delayBox.SelectedIndex)];
 
             _cfg.DdcFallback = _ddcBox.Checked;
+            _cfg.ReOffAfterTaskWake = _reoffBox.Checked;
             _cfg.ShutdownAfterMinutes = _shutdownBox.SelectedIndex == CustomIndex
                 ? _customMinutes
                 : ShutdownMinutes[Math.Max(0, _shutdownBox.SelectedIndex)];

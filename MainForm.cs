@@ -628,6 +628,7 @@ namespace ScreenOffTool
                     _cfg.DelayMs = re.DelayMs;
                     _cfg.DdcFallback = re.DdcFallback;
                     _cfg.ShutdownAfterMinutes = re.ShutdownAfterMinutes;
+                    _cfg.ReOffAfterTaskWake = re.ReOffAfterTaskWake;
                     if (_hotkeyChanged != null) _hotkeyChanged();
                     RefreshSettings();
                 }

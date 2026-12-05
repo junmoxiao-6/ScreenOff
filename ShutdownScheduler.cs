@@ -12,8 +12,10 @@ namespace ScreenOffTool
     /// 熄屏后定时关机。
     ///
     /// 安全原则：宁可少关一次，也不能在用户已经回来的情况下把人机器关了。
-    /// 因此判断"用户是否回来"用的是最保守的信号——屏幕是否被点亮：
-    /// 任何唤醒（真实输入、解锁、甚至别的程序点亮）都会让屏幕变亮，一律取消。
+    /// 因此判断"用户是否回来"只看用户信号——键鼠输入、会话解锁，
+    /// 而不是"屏幕是否亮着"：后台程序（下载、渲染、同步）会把屏幕点亮，
+    /// 那种情况既不该让屏幕一直亮着，也不该把已经排好的关机撤掉。
+    /// 所以屏幕亮起由 WakeGuard 负责压回，这里只在到点前做一次安全复核。
     /// </summary>
     internal static class ShutdownScheduler
     {
@@ -74,14 +76,27 @@ namespace ScreenOffTool
                 due = _due;
             }
 
-            // 屏幕亮 = 有人回来了，直接取消
+            if (DateTime.Now < due) return;
+
+            // 到点前的安全复核：屏幕亮着 + 近 2 分钟有真实用户动作 → 人还在，撤掉
+            // 屏幕亮但没有用户动作 → 是后台程序点亮的，照常关机
             if (ScreenController.IsDisplayOn())
             {
-                Cancel("屏幕被点亮，判定为用户已返回");
-                return;
+                double idleSeconds = ScreenController.LastInputAge.TotalSeconds;
+                if (ScreenController.TestIgnoreInput)
+                {
+                    Log.Write("自测：忽略用户在场判定，继续关机");
+                }
+                else if (idleSeconds < 120 || WakeGuard.IsUserPresent(2))
+                {
+                    Cancel("屏幕亮且近期有用户操作，判定人还在");
+                    return;
+                }
+                else
+                {
+                    Log.Write("屏幕被程序点亮（近 2 分钟无键鼠输入），照常执行关机");
+                }
             }
-
-            if (DateTime.Now < due) return;
 
             lock (Gate)
             {
@@ -91,6 +106,7 @@ namespace ScreenOffTool
                     _timer = null;
                 }
             }
+            WakeGuard.Stop("即将关机");
             ExecuteShutdown();
         }
 

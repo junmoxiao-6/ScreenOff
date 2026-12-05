@@ -113,6 +113,8 @@ namespace ScreenOffTool
         public bool ShowFirstRunTip { get; set; } = true;
         // 熄屏后多少分钟自动关机，0 = 不关机
         public int ShutdownAfterMinutes { get; set; } = 0;
+        // 熄屏后如果被后台程序点亮，自动再压回（关机倒计时照常走）
+        public bool ReOffAfterTaskWake { get; set; } = true;
 
         private static readonly JsonSerializerOptions JsonOpts = new JsonSerializerOptions
         {
@@ -396,7 +398,8 @@ namespace ScreenOffTool
             }
         }
 
-        private static uint LastInputTick()
+        /// <summary>系统最后一次键鼠输入的时间戳（GetTickCount 口径，会回绕）。</summary>
+        public static uint LastInputTick()
         {
             Native.LASTINPUTINFO li = new Native.LASTINPUTINFO();
             li.cbSize = (uint)Marshal.SizeOf(typeof(Native.LASTINPUTINFO));
@@ -404,10 +407,33 @@ namespace ScreenOffTool
             return li.dwTime;
         }
 
+        /// <summary>相对某个基线之后是否出现过新的键鼠输入。</summary>
+        public static bool InputChangedSince(uint baseline)
+        {
+            if (TestIgnoreInput) return false;
+            uint now = LastInputTick();
+            return now != 0 && now != baseline;
+        }
+
+        /// <summary>自测开关：忽略键鼠输入，便于在无人值守时验证压回逻辑。</summary>
+        public static bool TestIgnoreInput { get; set; }
+
+        /// <summary>距离最后一次键鼠输入过了多久。</summary>
+        public static TimeSpan LastInputAge
+        {
+            get
+            {
+                uint tick = LastInputTick();
+                if (tick == 0) return TimeSpan.MaxValue;
+                uint now = unchecked((uint)Environment.TickCount);
+                return TimeSpan.FromMilliseconds(unchecked(now - tick));
+            }
+        }
+
         // 熄屏 + 持续守护。
         // 先锁屏：切到安全桌面（Winlogon）后，后台程序的「保持显示器开启」请求就压不住熄屏了。
-        // 之后持续盯着：只要屏幕被任何东西点亮、而此时用户并没有动键鼠，就立刻压回去。
-        // 直到用户真正动了鼠标或键盘（要唤醒电脑）才收手。最长守 8 小时后自动放弃。
+        // 熄屏之后交给 WakeGuard 盯着：只要屏幕被程序点亮、而用户并没有动键鼠，就再压回去，
+        // 自动关机的倒计时不受影响；用户真动了键鼠或解锁，才收手并取消关机。
         public static void TurnOffAndGuard(AppConfig cfg)
         {
             if (cfg.LockBeforeOff)
@@ -419,69 +445,14 @@ namespace ScreenOffTool
                 Thread.Sleep(520);
                 TurnOff(cfg);
                 ShutdownScheduler.Schedule(cfg.ShutdownAfterMinutes);
-
-                // 锁屏之后不再干预。
-                // 原因：锁屏后键鼠输入发生在安全桌面，本进程看到的 GetLastInputInfo 不会更新，
-                // 守护线程会误判成「无人操作、屏幕自己亮了」而反复压黑，
-                // 表现就是用户点鼠标时屏幕闪一下又黑，永远唤不醒。
-                // 锁屏本身已经能挡住后台程序的「保持点亮」请求，这里交还给用户即可。
-                Log.Write("熄屏完成（锁屏模式，不干预唤醒）");
+                WakeGuard.Start(cfg);
                 return;
             }
 
-            // 不锁屏：键鼠输入能正常被本进程看到，可以安全守护。
-
-            uint input = LastInputTick();
+            // 不锁屏：键鼠输入能正常被本进程看到，守护同样生效。
             TurnOff(cfg);
             ShutdownScheduler.Schedule(cfg.ShutdownAfterMinutes);
-
-            DateTime deadline = DateTime.UtcNow.AddMinutes(30);
-            DateTime started = DateTime.UtcNow;
-            int reforced = 0;
-
-            while (DateTime.UtcNow < deadline)
-            {
-                // 熄屏后头 2 秒最容易出状况，密集采样；之后放慢
-                int wait = (DateTime.UtcNow - started).TotalSeconds < 2.0 ? 150 : 500;
-                Thread.Sleep(wait);
-
-                if (InputChanged(input))
-                {
-                    ShutdownScheduler.Cancel("检测到用户输入");
-                    Log.Write("检测到用户输入，守护结束（期间重新熄屏 " + reforced + " 次）");
-                    return;
-                }
-
-                if (!IsDisplayOn()) continue;
-
-                // 防抖：屏幕刚亮很可能是「系统正在处理这次输入」，
-                // 再等 250ms 复核一次，确认用户确实有输入才让路
-                Thread.Sleep(250);
-                if (InputChanged(input))
-                {
-                    Log.Write("检测到用户输入（防抖复核），守护结束（期间重新熄屏 " + reforced + " 次）");
-                    return;
-                }
-                if (!IsDisplayOn()) continue;
-
-                reforced++;
-                Log.Write("屏幕被点亮且无人操作，重新熄屏（累计 " + reforced + " 次）");
-                SendMonitorOffFast();
-
-                if (reforced >= 5)
-                {
-                    Log.Write("已连续压回 5 次，停止守护以免与用户操作打架");
-                    return;
-                }
-            }
-
-            Log.Write("守护达到 30 分钟上限，自动退出");
-        }
-
-        private static bool InputChanged(uint baseline)
-        {
-            uint now = LastInputTick();
-            return now != 0 && now != baseline;
+            WakeGuard.Start(cfg);
         }
     }
 
@@ -853,6 +824,9 @@ namespace ScreenOffTool
                 if (_hotkeyIds.Contains(id)) RunNow();
             };
 
+            // 解锁事件要全程订阅：用户一旦解锁就说明人回来了
+            WakeGuard.InstallSessionWatch();
+
             ApplyHotkey();
 
             if (showPanel)
@@ -884,6 +858,8 @@ namespace ScreenOffTool
                 _cfg.LockBeforeOff = reloaded.LockBeforeOff;
                 _cfg.DelayMs = reloaded.DelayMs;
                 _cfg.DdcFallback = reloaded.DdcFallback;
+                _cfg.ShutdownAfterMinutes = reloaded.ShutdownAfterMinutes;
+                _cfg.ReOffAfterTaskWake = reloaded.ReOffAfterTaskWake;
 
                 ApplyHotkey();
                 Log.Write("设置已更新：热键=" + _cfg.Hotkey
@@ -896,6 +872,9 @@ namespace ScreenOffTool
         public void ShowPanel()
         {
             if (_exiting) return;
+
+            // 用户主动打开面板 = 人在机器前
+            WakeGuard.NotifyUserSignal("打开主面板");
 
             if (_panel == null || _panel.IsDisposed)
             {
@@ -1066,13 +1045,16 @@ namespace ScreenOffTool
         {
             string list = _activeHotkeys.Count > 0 ? string.Join(" / ", _activeHotkeys.ToArray()) : "（无）";
             MessageBox.Show(
-                "ScreenOff 1.7 · 一键息屏\n\n" +
+                "ScreenOff 1.8 · 一键息屏\n\n" +
                 "当前流程：" + (_cfg.LockBeforeOff ? "先锁屏 → 再熄屏" : "只熄屏（不锁屏）") + "\n" +
                 (_cfg.LockBeforeOff
                     ? "锁屏后切到安全桌面，后台程序的「保持显示器开启」压不住熄屏；\n回来时动一下鼠标键盘点亮屏幕，输入密码解锁。\n\n"
                     : "不锁屏，只关显示器；回来动一下鼠标键盘即亮。\n\n") +
                 "快捷键：" + list + "\n" +
                 "延时：" + (_cfg.DelayMs <= 0 ? "立即" : (_cfg.DelayMs / 1000) + " 秒") + "\n" +
+                "程序唤醒后自动熄屏：" + (_cfg.ReOffAfterTaskWake ? "已开启" : "已关闭") + "\n" +
+                "熄屏后自动关机：" + (_cfg.ShutdownAfterMinutes > 0
+                    ? _cfg.ShutdownAfterMinutes + " 分钟后" : "未开启") + "\n" +
                 "DDC/CI 兜底：" + (_cfg.DdcFallback ? "已开启" : "已关闭") + "\n" +
                 "数据存放：" + (AppPaths.IsPortable ? "绿色便携（程序目录）" : "用户数据目录") + "\n\n" +
                 "配置文件：\n" + AppConfig.FilePathForDisplay + "\n" +
@@ -1083,6 +1065,7 @@ namespace ScreenOffTool
         private void ExitApp()
         {
             _exiting = true;
+            WakeGuard.Stop("程序退出");
             ShutdownScheduler.Cancel("程序退出");
             foreach (int id in _hotkeyIds) Native.UnregisterHotKey(_sink.Handle, id);
             _hotkeyIds.Clear();
@@ -1202,11 +1185,47 @@ namespace ScreenOffTool
                 return;
             }
 
+            // --guard-probe：只验证唤醒守护（不锁屏、不主动熄屏），自测用
+            if (args.Any(a => string.Equals(a, "--guard-probe", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (args.Any(a => string.Equals(a, "--ignore-input", StringComparison.OrdinalIgnoreCase)))
+                {
+                    ScreenController.TestIgnoreInput = true;
+                    Log.Write("自测：忽略键鼠输入");
+                }
+
+                Log.Write("自测：唤醒守护探针启动，关机设置=" + cfg.ShutdownAfterMinutes + " 分钟");
+                ShutdownScheduler.Schedule(cfg.ShutdownAfterMinutes);
+                WakeGuard.Start(cfg);
+                WakeGuard.WaitUntilIdle(TimeSpan.FromHours(1));
+                return;
+            }
+
             // --off-now：立即熄屏一次（不弹面板、不驻留），方便做快捷方式或脚本调用
+            // --nolock：本次不锁屏（自测用，不写回配置）
             if (args.Any(a => string.Equals(a, "--off-now", StringComparison.OrdinalIgnoreCase)))
             {
-                Log.Write("熄屏（--off-now）");
-                ScreenController.TurnOffAndGuard(cfg);
+                AppConfig run = cfg;
+                if (args.Any(a => string.Equals(a, "--nolock", StringComparison.OrdinalIgnoreCase)))
+                {
+                    run = new AppConfig();
+                    run.Hotkey = cfg.Hotkey;
+                    run.DelayMs = 0;
+                    run.LockBeforeOff = false;
+                    run.DdcFallback = cfg.DdcFallback;
+                    run.ReOffAfterTaskWake = cfg.ReOffAfterTaskWake;
+                    run.ShutdownAfterMinutes = 0;
+                    Log.Write("熄屏（--off-now --nolock，仅本次不锁屏）");
+                }
+                else
+                {
+                    Log.Write("熄屏（--off-now）");
+                }
+
+                ScreenController.TurnOffAndGuard(run);
+
+                // 没有消息循环，得在这里陪跑：等守护结束或关机执行完
+                WakeGuard.WaitUntilIdle(TimeSpan.FromHours(9));
                 return;
             }
 
